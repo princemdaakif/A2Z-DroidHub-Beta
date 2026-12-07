@@ -15,9 +15,8 @@ captures/
 .cxx/
 .DS_Store
 
-# Keystores & secrets (keep debug.keystore available for debug APK builds)
+# Keystores & secrets
 *.keystore
-!debug.keystore
 *.jks
 .env
 
