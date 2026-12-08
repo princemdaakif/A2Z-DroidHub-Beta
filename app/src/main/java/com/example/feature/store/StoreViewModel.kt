@@ -137,6 +137,24 @@ class StoreViewModel @Inject constructor(
 ) : ViewModel() {
 
     val pendingActivityIntents = downloadManager.pendingActivityIntents
+    val downloadsFlow: StateFlow<Map<String, DownloadTaskState>> = downloadManager.downloads
+
+    fun observeDownload(appId: String) = downloadManager.observeDownload(appId)
+
+    private val distinctPhaseDownloadsFlow = downloadManager.downloads
+        .distinctUntilChanged { old, new ->
+            old.keys == new.keys && old.all { (k, v) ->
+                val nv = new[k]
+                nv != null &&
+                    v.phase == nv.phase &&
+                    v.isConnecting == nv.isConnecting &&
+                    v.failureType == nv.failureType &&
+                    v.message == nv.message &&
+                    v.statusDetails == nv.statusDetails &&
+                    v.confirmIntent == nv.confirmIntent &&
+                    v.awaitingUninstallRetry == nv.awaitingUninstallRetry
+            }
+        }
 
     private val queryFlow = MutableStateFlow("")
     private val filterFlow = MutableStateFlow("All")
@@ -201,7 +219,7 @@ class StoreViewModel @Inject constructor(
             QueryFilterSortBundle(q, f, s, online)
         },
         combine(
-            downloadManager.downloads,
+            distinctPhaseDownloadsFlow,
             downloadManager.skipInstallScanPro,
             playProtectHelpAppIdFlow,
             detailAssetsFlow,

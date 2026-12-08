@@ -20,15 +20,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -39,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
 import kotlin.math.ceil
 
 enum class DownloadPhase {
@@ -79,6 +86,8 @@ data class DownloadTaskState(
     val progress: Float = 0f,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val isConnecting: Boolean = false,
     val computedSha256: String? = null,
     val sha256Verified: Boolean? = null,
     val message: String? = null,
@@ -105,6 +114,7 @@ class ApkDownloadInstallManager @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
     private val timeoutJobs = ConcurrentHashMap<String, Job>()
     private val activeApps = ConcurrentHashMap<String, CatalogAppEntity>()
     private val sessionToAppId = ConcurrentHashMap<Int, String>()
@@ -123,6 +133,9 @@ class ApkDownloadInstallManager @Inject constructor(
 
     private val _downloads = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
     val downloads: StateFlow<Map<String, DownloadTaskState>> = _downloads.asStateFlow()
+
+    fun observeDownload(appId: String): Flow<DownloadTaskState?> =
+        _downloads.map { it[appId] }.distinctUntilChanged()
 
     private val _installedPackageEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val installedPackageEvents: SharedFlow<String> = _installedPackageEvents.asSharedFlow()
@@ -165,11 +178,13 @@ class ApkDownloadInstallManager @Inject constructor(
     ) {
         val url = app.apkDownloadUrl
         if (url.isNullOrBlank()) {
-            updateState(app.id) {
+            updateState(app.id, allowProgressReset = true) {
                 it.copy(
                     appName = app.name,
                     packageName = app.packageName,
                     phase = DownloadPhase.ERROR,
+                    isConnecting = false,
+                    speedBytesPerSec = 0L,
                     failureType = InstallFailureType.GENERIC,
                     message = "No APK asset found on latest release."
                 )
@@ -185,11 +200,13 @@ class ApkDownloadInstallManager @Inject constructor(
             host == "f-droid.org" ||
             host.endsWith(".f-droid.org")
         if (!isTrustedHost) {
-            updateState(app.id) {
+            updateState(app.id, allowProgressReset = true) {
                 it.copy(
                     appName = app.name,
                     packageName = app.packageName,
                     phase = DownloadPhase.ERROR,
+                    isConnecting = false,
+                    speedBytesPerSec = 0L,
                     failureType = InstallFailureType.GENERIC,
                     message = "Blocked untrusted download host ($host)."
                 )
@@ -204,137 +221,252 @@ class ApkDownloadInstallManager @Inject constructor(
         }
 
         activeApps[app.id] = app
-        activeJobs[app.id]?.cancel()
         timeoutJobs.remove(app.id)?.cancel()
+
+        // Cancel any in-flight OkHttp call and previous coroutine job before starting a new one
+        activeCalls.remove(app.id)?.cancel()
+        val previousJob = activeJobs.remove(app.id)
+        previousJob?.cancel()
 
         val safeBase = (app.apkFileName ?: "${app.id}.apk").replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val fileName = "${app.id.replace(Regex("[^a-zA-Z0-9._-]"), "_")}_$safeBase"
         val targetFile = File(getApkCacheDir(), fileName)
-        if (attempt > 0 && targetFile.exists()) {
-            runCatching { targetFile.delete() }
-        }
 
-        activeJobs[app.id] = scope.launch {
-            try {
-                var existingBytes = if (targetFile.exists()) targetFile.length() else 0L
-                if (app.apkSizeBytes > 0L && existingBytes > app.apkSizeBytes) {
-                    runCatching { targetFile.delete() }
-                    existingBytes = 0L
-                }
+        val newJob = scope.launch {
+            // Strictly wait for the previous job and stream to close before touching files or state
+            runCatching { previousJob?.cancelAndJoin() }
 
-                val reqBuilder = Request.Builder().url(url)
-                if (existingBytes > 0L) {
-                    reqBuilder.addHeader("Range", "bytes=$existingBytes-")
-                }
+            var currentAttempt = attempt
+            var statusMessageOverride = customStatusMessage
 
-                var expectedSizeBytes = app.apkSizeBytes
-
-                okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
-                    if (!response.isSuccessful && response.code != 206) {
-                        if (response.code == 416 && targetFile.exists() && targetFile.length() > 0L) {
-                            verifyAndInstall(app, targetFile, expectedSizeBytes, attempt)
-                            return@launch
-                        }
-                        updateState(app.id) {
-                            it.copy(
-                                appName = app.name,
-                                packageName = app.packageName,
-                                phase = DownloadPhase.ERROR,
-                                failureType = InstallFailureType.GENERIC,
-                                message = "Download failed (HTTP ${response.code}). Tap Retry."
-                            )
-                        }
-                        return@launch
+            while (currentAttempt <= 1 && coroutineContext.isActive) {
+                try {
+                    if (currentAttempt > 0 && targetFile.exists()) {
+                        runCatching { targetFile.delete() }
                     }
 
-                    val body = response.body ?: throw IllegalStateException("Empty download stream")
-                    val append = response.code == 206 && existingBytes > 0L
-                    val contentLength = body.contentLength().coerceAtLeast(0L)
-                    val total = when {
-                        append && contentLength > 0L -> existingBytes + contentLength
-                        !append && contentLength > 0L -> contentLength
-                        else -> app.apkSizeBytes
+                    var existingBytes = if (targetFile.exists()) targetFile.length() else 0L
+                    if (app.apkSizeBytes > 0L && existingBytes > app.apkSizeBytes) {
+                        runCatching { targetFile.delete() }
+                        existingBytes = 0L
                     }
-                    if (total > 0L) expectedSizeBytes = total
-                    var downloaded = if (append) existingBytes else 0L
 
-                    updateState(app.id) {
+                    // Reset progress ONLY when starting fresh from 0 bytes after previous job terminated
+                    val initialTotal = app.apkSizeBytes.coerceAtLeast(0L)
+                    val initialProgress = if (initialTotal > 0L && existingBytes > 0L) {
+                        (existingBytes.toFloat() / initialTotal).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    updateState(app.id, allowProgressReset = existingBytes == 0L) {
                         it.copy(
                             appName = app.name,
                             packageName = app.packageName,
                             phase = DownloadPhase.DOWNLOADING,
+                            isConnecting = true,
+                            speedBytesPerSec = 0L,
                             failureType = InstallFailureType.NONE,
                             awaitingUninstallRetry = false,
                             confirmIntent = null,
-                            downloadedBytes = downloaded,
-                            totalBytes = total,
-                            progress = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f,
+                            downloadedBytes = existingBytes,
+                            totalBytes = initialTotal,
+                            progress = initialProgress,
                             apkFilePath = targetFile.absolutePath,
-                            message = customStatusMessage ?: "Downloading..."
+                            message = statusMessageOverride ?: "Pending..."
                         )
                     }
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(targetFile, append).use { output ->
-                            val buffer = ByteArray(16 * 1024)
-                            var read: Int
-                            var lastEmit = 0L
-                            while (input.read(buffer).also { read = it } != -1) {
-                                output.write(buffer, 0, read)
-                                downloaded += read
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmit > 120L) {
-                                    lastEmit = now
-                                    val prog = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
-                                    updateState(app.id) {
-                                        it.copy(
-                                            phase = DownloadPhase.DOWNLOADING,
-                                            downloadedBytes = downloaded,
-                                            totalBytes = total,
-                                            progress = prog,
-                                            message = customStatusMessage ?: "Downloading..."
-                                        )
+                    val reqBuilder = Request.Builder().url(url)
+                    if (existingBytes > 0L) {
+                        reqBuilder.addHeader("Range", "bytes=$existingBytes-")
+                    }
+
+                    var expectedSizeBytes = app.apkSizeBytes
+                    val call = okHttpClient.newCall(reqBuilder.build())
+                    activeCalls[app.id] = call
+
+                    var shouldRetryCleanly = false
+                    var retryReasonMessage: String? = null
+
+                    call.execute().use { response ->
+                        if (!response.isSuccessful && response.code != 206) {
+                            if (response.code == 416 && targetFile.exists() && targetFile.length() > 0L) {
+                                val retryNeeded = verifyAndInstall(app, targetFile, expectedSizeBytes, currentAttempt)
+                                if (retryNeeded != null) {
+                                    shouldRetryCleanly = true
+                                    retryReasonMessage = retryNeeded
+                                }
+                                return@use
+                            }
+                            updateState(app.id, allowProgressReset = false) {
+                                it.copy(
+                                    appName = app.name,
+                                    packageName = app.packageName,
+                                    phase = DownloadPhase.ERROR,
+                                    isConnecting = false,
+                                    speedBytesPerSec = 0L,
+                                    failureType = InstallFailureType.GENERIC,
+                                    message = "Download failed (HTTP ${response.code}). Tap Retry."
+                                )
+                            }
+                            return@launch
+                        }
+
+                        val body = response.body ?: throw IllegalStateException("Empty download stream")
+                        val append = response.code == 206 && existingBytes > 0L
+                        val contentLength = body.contentLength().coerceAtLeast(0L)
+                        val total = when {
+                            append && contentLength > 0L -> existingBytes + contentLength
+                            !append && contentLength > 0L -> contentLength
+                            else -> app.apkSizeBytes
+                        }
+                        if (total > 0L) expectedSizeBytes = total
+
+                        var rawDownloaded = if (append) existingBytes else 0L
+                        var monotonicDownloaded = rawDownloaded
+                        var monotonicProgress = if (total > 0L) {
+                            (monotonicDownloaded.toFloat() / total).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+
+                        updateState(app.id, allowProgressReset = !append) {
+                            it.copy(
+                                appName = app.name,
+                                packageName = app.packageName,
+                                phase = DownloadPhase.DOWNLOADING,
+                                isConnecting = false,
+                                speedBytesPerSec = 0L,
+                                failureType = InstallFailureType.NONE,
+                                awaitingUninstallRetry = false,
+                                confirmIntent = null,
+                                downloadedBytes = monotonicDownloaded,
+                                totalBytes = total,
+                                progress = monotonicProgress,
+                                apkFilePath = targetFile.absolutePath,
+                                message = statusMessageOverride ?: "Downloading..."
+                            )
+                        }
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(targetFile, append).use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                var read = 0
+                                var lastEmitMs = System.currentTimeMillis()
+                                var lastSpeedSampleMs = lastEmitMs
+                                var lastSpeedSampleBytes = monotonicDownloaded
+                                var smoothedSpeedBps = 0L
+
+                                while (coroutineContext.isActive && input.read(buffer).also { read = it } != -1) {
+                                    output.write(buffer, 0, read)
+                                    rawDownloaded += read
+                                    // Strictly monotonic byte counter: never jump backward
+                                    monotonicDownloaded = maxOf(monotonicDownloaded, rawDownloaded)
+
+                                    val now = System.currentTimeMillis()
+                                    val elapsedSinceEmit = now - lastEmitMs
+                                    if (elapsedSinceEmit >= 100L) {
+                                        val speedWindowMs = (now - lastSpeedSampleMs).coerceAtLeast(1L)
+                                        val deltaBytes = (monotonicDownloaded - lastSpeedSampleBytes).coerceAtLeast(0L)
+                                        val instantSpeedBps = (deltaBytes * 1000L) / speedWindowMs
+                                        smoothedSpeedBps = if (smoothedSpeedBps <= 0L) {
+                                            instantSpeedBps
+                                        } else {
+                                            ((smoothedSpeedBps * 0.75) + (instantSpeedBps * 0.25)).toLong()
+                                        }
+                                        lastSpeedSampleMs = now
+                                        lastSpeedSampleBytes = monotonicDownloaded
+                                        lastEmitMs = now
+
+                                        val rawProg = if (total > 0L) {
+                                            (monotonicDownloaded.toFloat() / total).coerceIn(0f, 1f)
+                                        } else {
+                                            0f
+                                        }
+                                        monotonicProgress = maxOf(monotonicProgress, rawProg)
+
+                                        updateState(app.id, allowProgressReset = false) {
+                                            it.copy(
+                                                phase = DownloadPhase.DOWNLOADING,
+                                                isConnecting = false,
+                                                downloadedBytes = maxOf(it.downloadedBytes, monotonicDownloaded),
+                                                totalBytes = total,
+                                                progress = maxOf(it.progress, monotonicProgress),
+                                                speedBytesPerSec = smoothedSpeedBps,
+                                                message = statusMessageOverride ?: "Downloading..."
+                                            )
+                                        }
                                     }
                                 }
+                                output.flush()
                             }
-                            output.flush()
                         }
                     }
-                }
 
-                verifyAndInstall(app, targetFile, expectedSizeBytes, attempt)
-            } catch (ce: CancellationException) {
-                // Keep partial file on disk for resume
-                throw ce
-            } catch (e: Exception) {
-                updateState(app.id) {
-                    it.copy(
-                        appName = app.name,
-                        packageName = app.packageName,
-                        phase = DownloadPhase.ERROR,
-                        failureType = InstallFailureType.GENERIC,
-                        message = e.localizedMessage?.takeIf { m -> m.isNotBlank() } ?: "Download failed"
-                    )
+                    activeCalls.remove(app.id)
+
+                    if (!shouldRetryCleanly) {
+                        val retryMsg = verifyAndInstall(app, targetFile, expectedSizeBytes, currentAttempt)
+                        if (retryMsg != null) {
+                            shouldRetryCleanly = true
+                            retryReasonMessage = retryMsg
+                        }
+                    }
+
+                    if (shouldRetryCleanly && currentAttempt == 0) {
+                        currentAttempt = 1
+                        statusMessageOverride = retryReasonMessage ?: "Re-downloading cleanly..."
+                        continue
+                    }
+                    break
+                } catch (ce: CancellationException) {
+                    activeCalls.remove(app.id)
+                    throw ce
+                } catch (e: Exception) {
+                    activeCalls.remove(app.id)
+                    if (!coroutineContext.isActive) throw CancellationException()
+                    updateState(app.id, allowProgressReset = false) {
+                        it.copy(
+                            appName = app.name,
+                            packageName = app.packageName,
+                            phase = DownloadPhase.ERROR,
+                            isConnecting = false,
+                            speedBytesPerSec = 0L,
+                            failureType = InstallFailureType.GENERIC,
+                            message = e.localizedMessage?.takeIf { m -> m.isNotBlank() } ?: "Download failed"
+                        )
+                    }
+                    break
                 }
             }
         }
+        activeJobs[app.id] = newJob
     }
 
     fun pauseDownload(appId: String) {
-        activeJobs[appId]?.cancel()
-        activeJobs.remove(appId)
-        updateState(appId) {
-            it.copy(phase = DownloadPhase.PAUSED, message = "Paused · tap Resume to continue")
+        activeCalls.remove(appId)?.cancel()
+        activeJobs.remove(appId)?.cancel()
+        updateState(appId, allowProgressReset = false) {
+            it.copy(
+                phase = DownloadPhase.PAUSED,
+                isConnecting = false,
+                speedBytesPerSec = 0L,
+                message = "Paused"
+            )
         }
     }
 
     fun cancelDownload(appId: String) {
-        activeJobs[appId]?.cancel()
-        activeJobs.remove(appId)
+        activeCalls.remove(appId)?.cancel()
+        val prevJob = activeJobs.remove(appId)
+        prevJob?.cancel()
         timeoutJobs.remove(appId)?.cancel()
         val path = _downloads.value[appId]?.apkFilePath
-        if (path != null) runCatching { File(path).delete() }
         _downloads.update { it - appId }
+        scope.launch {
+            runCatching { prevJob?.cancelAndJoin() }
+            if (path != null) runCatching { File(path).delete() }
+        }
     }
 
     fun retryInstall(appId: String) {
@@ -448,17 +580,19 @@ class ApkDownloadInstallManager @Inject constructor(
         apkFile: File,
         expectedSizeBytes: Long,
         attempt: Int
-    ) {
-        updateState(app.id) {
+    ): String? {
+        updateState(app.id, allowProgressReset = false) {
             it.copy(
                 appName = app.name,
                 phase = DownloadPhase.VERIFYING,
+                isConnecting = false,
+                speedBytesPerSec = 0L,
                 failureType = InstallFailureType.NONE,
                 progress = 1f,
                 downloadedBytes = apkFile.length(),
                 totalBytes = expectedSizeBytes.coerceAtLeast(apkFile.length()),
                 apkFilePath = apkFile.absolutePath,
-                message = "Verifying download..."
+                message = "Verifying..."
             )
         }
 
@@ -470,30 +604,18 @@ class ApkDownloadInstallManager @Inject constructor(
         if (sizeMismatch || !zipValid) {
             runCatching { apkFile.delete() }
             if (attempt == 0) {
-                updateState(app.id) {
-                    it.copy(
-                        phase = DownloadPhase.DOWNLOADING,
-                        progress = 0f,
-                        downloadedBytes = 0L,
-                        message = "Corrupted download detected · re-downloading..."
-                    )
-                }
-                startOrResumeDownload(
-                    app = app,
-                    attempt = 1,
-                    resetTriedUrls = false,
-                    customStatusMessage = "Re-downloading cleanly..."
-                )
-                return
+                return "Re-downloading cleanly..."
             } else {
-                updateState(app.id) {
+                updateState(app.id, allowProgressReset = true) {
                     it.copy(
                         phase = DownloadPhase.ERROR,
+                        isConnecting = false,
+                        speedBytesPerSec = 0L,
                         failureType = InstallFailureType.INVALID,
                         message = "Downloaded file is incomplete or corrupted. Tap Retry."
                     )
                 }
-                return
+                return null
             }
         }
 
@@ -505,28 +627,24 @@ class ApkDownloadInstallManager @Inject constructor(
         if (!verified) {
             runCatching { apkFile.delete() }
             if (attempt == 0) {
-                startOrResumeDownload(
-                    app = app,
-                    attempt = 1,
-                    resetTriedUrls = false,
-                    customStatusMessage = "Checksum mismatch · re-downloading once..."
-                )
-                return
+                return "Checksum mismatch · re-downloading..."
             }
-            updateState(app.id) {
+            updateState(app.id, allowProgressReset = true) {
                 it.copy(
                     phase = DownloadPhase.ERROR,
+                    isConnecting = false,
+                    speedBytesPerSec = 0L,
                     failureType = InstallFailureType.INVALID,
                     computedSha256 = sha256,
                     sha256Verified = false,
                     message = "SHA-256 mismatch! File removed for safety."
                 )
             }
-            return
+            return null
         }
 
         val resolvedPackageName = resolveRealPackageName(app, apkFile)
-        updateState(app.id) {
+        updateState(app.id, allowProgressReset = false) {
             it.copy(
                 packageName = resolvedPackageName,
                 computedSha256 = sha256,
@@ -535,6 +653,7 @@ class ApkDownloadInstallManager @Inject constructor(
         }
 
         proceedWithInstallPermissionCheck(app, apkFile, resolvedPackageName)
+        return null
     }
 
     private fun proceedWithInstallPermissionCheck(
@@ -1098,10 +1217,26 @@ class ApkDownloadInstallManager @Inject constructor(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun updateState(appId: String, transform: (DownloadTaskState) -> DownloadTaskState) {
+    private fun updateState(
+        appId: String,
+        allowProgressReset: Boolean = true,
+        transform: (DownloadTaskState) -> DownloadTaskState
+    ) {
         _downloads.update { map ->
             val current = map[appId] ?: DownloadTaskState(appId = appId)
-            map + (appId to transform(current))
+            val updated = transform(current)
+            val clamped = if (!allowProgressReset &&
+                current.phase == DownloadPhase.DOWNLOADING &&
+                updated.phase == DownloadPhase.DOWNLOADING
+            ) {
+                updated.copy(
+                    downloadedBytes = maxOf(current.downloadedBytes, updated.downloadedBytes),
+                    progress = maxOf(current.progress, updated.progress)
+                )
+            } else {
+                updated
+            }
+            map + (appId to clamped)
         }
     }
 

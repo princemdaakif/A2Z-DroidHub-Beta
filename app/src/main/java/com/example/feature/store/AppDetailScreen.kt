@@ -7,6 +7,9 @@ import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -132,7 +135,7 @@ fun AppDetailScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = PlayStoreColors.Background,
         topBar = {
             TopAppBar(
                 title = {
@@ -221,7 +224,7 @@ fun AppDetailScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = PlayStoreColors.Background)
             )
         }
     ) { innerPadding ->
@@ -242,7 +245,8 @@ fun AppDetailScreen(
             return@Scaffold
         }
 
-        val download = state.downloads[item.entity.id]
+        val downloadFlow = remember(item.entity.id) { viewModel.observeDownload(item.entity.id) }
+        val download by downloadFlow.collectAsStateWithLifecycle(initialValue = state.downloads[item.entity.id])
         val buildDate = remember(item.entity.releasePublishedAt) {
             VersionComparator.formatBuildDate(item.entity.releasePublishedAt)
         }
@@ -252,6 +256,7 @@ fun AppDetailScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .background(PlayStoreColors.Background)
                 .padding(innerPadding)
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .testTag("app_detail_list"),
@@ -260,15 +265,16 @@ fun AppDetailScreen(
         ) {
             // 1. Play Store-style Hero Header
             item(key = "detail_hero") {
-                CleanCard(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                CleanCard(containerColor = PlayStoreColors.Surface) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AppBrandAvatar(
+                        PlayStoreAnimatedBrandIcon(
                             item = item,
+                            downloadFlow = downloadFlow,
                             size = 64.dp,
-                            cornerRadius = 18.dp
+                            cornerRadius = 16.dp
                         )
                         Spacer(Modifier.width(14.dp))
                         Column(
@@ -865,17 +871,37 @@ internal fun StoreDownloadProgressFooter(
         }
     }
 
+    val animatedProgress by animateFloatAsState(
+        targetValue = download.progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+        label = "detailProgressBar"
+    )
+
     when (download.phase) {
         DownloadPhase.DOWNLOADING, DownloadPhase.PAUSED -> {
             Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { download.progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (download.isConnecting || (download.downloadedBytes <= 0L && download.progress <= 0.01f)) {
+                LinearProgressIndicator(
+                    color = PlayStoreColors.PrimaryBlue,
+                    trackColor = PlayStoreColors.Track,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { animatedProgress },
+                    color = PlayStoreColors.PrimaryBlue,
+                    trackColor = PlayStoreColors.Track,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         DownloadPhase.VERIFYING, DownloadPhase.INSTALLING -> {
             Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                color = PlayStoreColors.PrimaryBlue,
+                trackColor = PlayStoreColors.Track,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         else -> Unit
     }
@@ -887,12 +913,13 @@ internal fun StoreDownloadProgressFooter(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = download.message ?: "${(download.progress * 100).toInt()}%",
+            text = formatPlayStoreDownloadSubtitle(download)
+                ?: (download.message ?: "${(download.progress * 100).toInt()}%"),
             style = MaterialTheme.typography.labelSmall,
             color = if (download.phase == DownloadPhase.ERROR) {
                 MaterialTheme.colorScheme.error
             } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+                PlayStoreColors.PrimaryBlue
             },
             modifier = Modifier.weight(1f)
         )
@@ -903,7 +930,7 @@ internal fun StoreDownloadProgressFooter(
             Text(
                 text = "${formatBytes(download.downloadedBytes)} / ${formatBytes(download.totalBytes)}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = PlayStoreColors.TextSecondary
             )
         }
     }
