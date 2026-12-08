@@ -716,7 +716,7 @@ class StoreViewModel @Inject constructor(
 
     fun onPrimaryAction(item: StoreAppItem) {
         if (item.status == AppInstallStatus.SYSTEM_CONFLICT) {
-            snackbarFlow.value = item.systemConflictReason ?: "Cannot be installed next to real Google services"
+            snackbarFlow.value = item.systemConflictReason ?: "Cannot be installed next to real system services"
             return
         }
         if (item.status == AppInstallStatus.INSTALLED) {
@@ -725,13 +725,7 @@ class StoreViewModel @Inject constructor(
             }
             return
         }
-        viewModelScope.launch {
-            if (preferencesRepository.getSnapshot().askBeforeInstall) {
-                confirmInstallAppFlow.value = item
-            } else {
-                installOrUpdate(item)
-            }
-        }
+        installOrUpdate(item)
     }
 
     fun confirmPendingCatalogInstall() {
@@ -753,7 +747,7 @@ class StoreViewModel @Inject constructor(
 
     fun installOrUpdate(item: StoreAppItem) {
         if (item.status == AppInstallStatus.SYSTEM_CONFLICT) {
-            snackbarFlow.value = item.systemConflictReason ?: "Cannot be installed next to real Google services"
+            snackbarFlow.value = item.systemConflictReason ?: "Cannot be installed next to real system services"
             return
         }
         if (!downloadManager.canRequestPackageInstalls()) {
@@ -763,7 +757,6 @@ class StoreViewModel @Inject constructor(
 
         if (item.entity.requiresMicroG && !storeRepository.isMicroGInstalled()) {
             startTwoStepMicroGAndYouTube(item)
-            return
         }
 
         viewModelScope.launch {
@@ -781,13 +774,7 @@ class StoreViewModel @Inject constructor(
     }
 
     fun installOnlineApp(result: OnlineSearchAppResult) {
-        viewModelScope.launch {
-            if (preferencesRepository.getSnapshot().askBeforeInstall) {
-                confirmOnlineFlow.value = result
-            } else {
-                installOnlineAppDirect(result)
-            }
-        }
+        installOnlineAppDirect(result)
     }
 
     private fun installOnlineAppDirect(result: OnlineSearchAppResult) {
@@ -800,7 +787,7 @@ class StoreViewModel @Inject constructor(
             name = result.name,
             packageName = result.packageName,
             githubRepo = result.repoOrPkg,
-            category = "ONLINE",
+            category = "Tools & Utilities",
             group = "ONLINE",
             description = result.description,
             iconCode = result.name.take(2).uppercase(),
@@ -825,7 +812,7 @@ class StoreViewModel @Inject constructor(
             snackbarFlow.value = "${item.entity.name}: Source unavailable"
             return
         }
-        installOnlineApp(
+        installOnlineAppDirect(
             OnlineSearchAppResult(
                 id = item.entity.id,
                 source = if (item.entity.source == AppSource.FDROID.name) AppSource.FDROID else AppSource.GITHUB,
@@ -871,26 +858,17 @@ class StoreViewModel @Inject constructor(
             }
             val microGEntity = storeRepository.getById(preferredMicroGId)
                 ?: storeRepository.getById("revanced-gmscore")
-            if (microGEntity == null) {
-                snackbarFlow.value = "MicroG entry unavailable in catalog."
-                return@launch
-            }
+            if (microGEntity == null) return@launch
 
             val syncedMicroG = if (microGEntity.apkDownloadUrl.isNullOrBlank()) {
                 storeRepository.syncSingleApp(microGEntity)
             } else {
                 microGEntity
             }
+            if (syncedMicroG.apkDownloadUrl.isNullOrBlank()) return@launch
 
-            val flow = TwoStepInstallFlow(
-                targetYouTubeApp = youtubeItem,
-                microGApp = syncedMicroG,
-                step = 1,
-                label = "Step 1 of 2: Installing MicroG (${syncedMicroG.name})"
-            )
-            twoStepFlowState.value = flow
+            snackbarFlow.value = "MicroG required — queuing ${syncedMicroG.name} alongside ${youtubeItem.entity.name}"
             downloadManager.startOrResumeDownload(syncedMicroG)
-            watchForMicroGCompletion(flow)
         }
     }
 

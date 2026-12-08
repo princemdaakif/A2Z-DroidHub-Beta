@@ -388,7 +388,9 @@ class WallpaperViewModel @Inject constructor(
         dailyNotifEnabled: Boolean? = null,
         wifiOnly: Boolean? = null,
         defaultQuality: String? = null,
-        autoApplyTarget: String? = null
+        autoApplyTarget: String? = null,
+        lowDataMode: Boolean? = null,
+        enabledSourcesCsv: String? = null
     ) {
         viewModelScope.launch {
             preferencesRepository.setWallpaperSettings(
@@ -396,7 +398,9 @@ class WallpaperViewModel @Inject constructor(
                 dailyNotifEnabled = dailyNotifEnabled,
                 wifiOnly = wifiOnly,
                 defaultQuality = defaultQuality,
-                autoApplyTarget = autoApplyTarget
+                autoApplyTarget = autoApplyTarget,
+                lowDataMode = lowDataMode,
+                enabledSourcesCsv = enabledSourcesCsv
             )
             val snap = preferencesRepository.getSnapshot()
             WallpaperSyncWorker.schedule(
@@ -404,18 +408,6 @@ class WallpaperViewModel @Inject constructor(
                 enabled = snap.wallpaperDailySyncEnabled,
                 wifiOnly = snap.wallpaperWifiOnly
             )
-        }
-    }
-
-    fun saveApiKeys(unsplashKey: String?, pexelsKey: String?, pixabayKey: String?) {
-        viewModelScope.launch(Dispatchers.IO) {
-            preferencesRepository.setWallpaperApiKeys(
-                unsplashKey = unsplashKey,
-                pexelsKey = pexelsKey,
-                pixabayKey = pixabayKey
-            )
-            _uiState.value = _uiState.value.copy(statusMessage = "API keys saved securely. Refreshing sources...")
-            refreshFeed(resetPage = true)
         }
     }
 
@@ -434,7 +426,8 @@ class WallpaperViewModel @Inject constructor(
     fun clearTransientCache() {
         viewModelScope.launch(Dispatchers.IO) {
             wallpaperDao.clearTransientCache()
-            _uiState.value = _uiState.value.copy(statusMessage = "Cleared transient wallpaper cache (favorites & downloads kept)")
+            managerHelper.clearImageCaches()
+            _uiState.value = _uiState.value.copy(statusMessage = "Cleared transient wallpaper & image cache (favorites & downloads kept)")
         }
     }
 

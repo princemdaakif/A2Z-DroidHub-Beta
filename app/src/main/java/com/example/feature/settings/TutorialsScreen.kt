@@ -95,7 +95,7 @@ fun TutorialsScreen(
                     "1. Open Wallpaper Studio from the main Dashboard or Customize category.",
                     "2. Browse Discover, Categories (AMOLED, Nature, Cars, Bikes, Anime, Space, Minimal), or tap Surprise Me for a random high-res background.",
                     "3. Tap any wallpaper to pinch-to-zoom, toggle Live Home/Lock Preview overlays, save to Pictures/A2Z DroidHub Wallpapers, or set directly as Home, Lock, or Both.",
-                    "4. Configure daily automatic updates, push notifications, or optional Unsplash/Pexels/Pixabay keys in Wallpaper Settings."
+                    "4. Configure daily automatic updates, push notifications, Fast Load / Low Data Mode, and free keyless sources (Wallhaven, Bing Daily, Openverse, Wikimedia Commons, NASA, Picsum) in Wallpaper Settings."
                 ),
                 targetRoute = "tool/wallpapers_hub"
             ),

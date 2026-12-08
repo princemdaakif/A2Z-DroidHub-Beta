@@ -125,16 +125,17 @@ data class UserSettings(
     val priceNotifyOnSignificantDrop: Boolean = true,
     val priceSignificantDropPct: Int = 10,
     val priceWifiOnly: Boolean = false,
-    // Wallpapers Studio (completely independent)
+    // Wallpapers Studio (completely independent — 100% keyless free APIs)
     val wallpaperDailySyncEnabled: Boolean = true,
     val wallpaperDailyNotifEnabled: Boolean = true,
     val wallpaperWifiOnly: Boolean = false,
+    val wallpaperLowDataMode: Boolean = true,
     val wallpaperDefaultQuality: String = "ALL", // ALL, FHD, QHD_2K, UHD_4K
     val wallpaperAutoApplyTarget: String = "NONE", // NONE, HOME, LOCK, BOTH
     val wallpaperLastSyncMs: Long = 0L,
-    val wallpaperHasUnsplashKey: Boolean = false,
-    val wallpaperHasPexelsKey: Boolean = false,
-    val wallpaperHasPixabayKey: Boolean = false
+    val wallpaperLastDailyDate: String = "",
+    val wallpaperEnabledSourcesCsv: String = "WALLHAVEN,BING,OPENVERSE,WIKIMEDIA,NASA,PICSUM",
+    val wallpaperRecentSearchesCsv: String = ""
 ) {
     companion object {
         val DEFAULT_QUICK_ACCESS_IDS = listOf(
@@ -248,12 +249,13 @@ class PreferencesRepository @Inject constructor(
         val WP_DAILY_SYNC_ENABLED = booleanPreferencesKey("wp_daily_sync_enabled")
         val WP_DAILY_NOTIF_ENABLED = booleanPreferencesKey("wp_daily_notif_enabled")
         val WP_WIFI_ONLY = booleanPreferencesKey("wp_wifi_only")
+        val WP_LOW_DATA_MODE = booleanPreferencesKey("wp_low_data_mode")
         val WP_DEFAULT_QUALITY = stringPreferencesKey("wp_default_quality")
         val WP_AUTO_APPLY_TARGET = stringPreferencesKey("wp_auto_apply_target")
         val WP_LAST_SYNC_MS = longPreferencesKey("wp_last_sync_ms")
-        val WP_ENC_UNSPLASH_KEY = stringPreferencesKey("wp_enc_unsplash_key")
-        val WP_ENC_PEXELS_KEY = stringPreferencesKey("wp_enc_pexels_key")
-        val WP_ENC_PIXABAY_KEY = stringPreferencesKey("wp_enc_pixabay_key")
+        val WP_LAST_DAILY_DATE = stringPreferencesKey("wp_last_daily_date")
+        val WP_ENABLED_SOURCES_CSV = stringPreferencesKey("wp_enabled_sources_csv")
+        val WP_RECENT_SEARCHES_CSV = stringPreferencesKey("wp_recent_searches_csv")
     }
 
     val settingsFlow: Flow<UserSettings> = context.settingsDataStore.data.map { prefs ->
@@ -357,12 +359,15 @@ class PreferencesRepository @Inject constructor(
             wallpaperDailySyncEnabled = prefs[Keys.WP_DAILY_SYNC_ENABLED] ?: true,
             wallpaperDailyNotifEnabled = prefs[Keys.WP_DAILY_NOTIF_ENABLED] ?: true,
             wallpaperWifiOnly = prefs[Keys.WP_WIFI_ONLY] ?: false,
+            wallpaperLowDataMode = prefs[Keys.WP_LOW_DATA_MODE] ?: true,
             wallpaperDefaultQuality = prefs[Keys.WP_DEFAULT_QUALITY] ?: "ALL",
             wallpaperAutoApplyTarget = prefs[Keys.WP_AUTO_APPLY_TARGET] ?: "NONE",
             wallpaperLastSyncMs = prefs[Keys.WP_LAST_SYNC_MS] ?: 0L,
-            wallpaperHasUnsplashKey = !prefs[Keys.WP_ENC_UNSPLASH_KEY].isNullOrBlank(),
-            wallpaperHasPexelsKey = !prefs[Keys.WP_ENC_PEXELS_KEY].isNullOrBlank(),
-            wallpaperHasPixabayKey = !prefs[Keys.WP_ENC_PIXABAY_KEY].isNullOrBlank()
+            wallpaperLastDailyDate = prefs[Keys.WP_LAST_DAILY_DATE] ?: "",
+            wallpaperEnabledSourcesCsv = prefs[Keys.WP_ENABLED_SOURCES_CSV]
+                ?.takeIf { it.isNotBlank() }
+                ?: "WALLHAVEN,BING,OPENVERSE,WIKIMEDIA,NASA,PICSUM",
+            wallpaperRecentSearchesCsv = prefs[Keys.WP_RECENT_SEARCHES_CSV] ?: ""
         )
     }
 
@@ -497,17 +502,25 @@ class PreferencesRepository @Inject constructor(
         dailySyncEnabled: Boolean? = null,
         dailyNotifEnabled: Boolean? = null,
         wifiOnly: Boolean? = null,
+        lowDataMode: Boolean? = null,
         defaultQuality: String? = null,
         autoApplyTarget: String? = null,
-        lastSyncMs: Long? = null
+        lastSyncMs: Long? = null,
+        lastDailyDate: String? = null,
+        enabledSourcesCsv: String? = null,
+        recentSearchesCsv: String? = null
     ) {
         context.settingsDataStore.edit { p ->
             dailySyncEnabled?.let { p[Keys.WP_DAILY_SYNC_ENABLED] = it }
             dailyNotifEnabled?.let { p[Keys.WP_DAILY_NOTIF_ENABLED] = it }
             wifiOnly?.let { p[Keys.WP_WIFI_ONLY] = it }
+            lowDataMode?.let { p[Keys.WP_LOW_DATA_MODE] = it }
             defaultQuality?.let { q -> p[Keys.WP_DEFAULT_QUALITY] = if (q in setOf("ALL", "FHD", "QHD_2K", "UHD_4K")) q else "ALL" }
             autoApplyTarget?.let { t -> p[Keys.WP_AUTO_APPLY_TARGET] = if (t in setOf("NONE", "HOME", "LOCK", "BOTH")) t else "NONE" }
             lastSyncMs?.let { p[Keys.WP_LAST_SYNC_MS] = it }
+            lastDailyDate?.let { p[Keys.WP_LAST_DAILY_DATE] = it }
+            enabledSourcesCsv?.let { p[Keys.WP_ENABLED_SOURCES_CSV] = it }
+            recentSearchesCsv?.let { p[Keys.WP_RECENT_SEARCHES_CSV] = it }
         }
     }
     suspend fun clearToolHistory() {
@@ -603,32 +616,6 @@ class PreferencesRepository @Inject constructor(
     }
 
     fun getCachedGitHubTokenSync(): String = cachedDecryptedToken.orEmpty()
-
-    suspend fun setWallpaperApiKeys(
-        unsplashKey: String? = null,
-        pexelsKey: String? = null,
-        pixabayKey: String? = null
-    ) {
-        context.settingsDataStore.edit { p ->
-            unsplashKey?.trim()?.let { raw ->
-                if (raw.isEmpty()) p.remove(Keys.WP_ENC_UNSPLASH_KEY) else p[Keys.WP_ENC_UNSPLASH_KEY] = tokenCipher.encrypt(raw)
-            }
-            pexelsKey?.trim()?.let { raw ->
-                if (raw.isEmpty()) p.remove(Keys.WP_ENC_PEXELS_KEY) else p[Keys.WP_ENC_PEXELS_KEY] = tokenCipher.encrypt(raw)
-            }
-            pixabayKey?.trim()?.let { raw ->
-                if (raw.isEmpty()) p.remove(Keys.WP_ENC_PIXABAY_KEY) else p[Keys.WP_ENC_PIXABAY_KEY] = tokenCipher.encrypt(raw)
-            }
-        }
-    }
-
-    suspend fun getDecryptedWallpaperApiKeys(): Triple<String, String, String> {
-        val prefs = context.settingsDataStore.data.first()
-        val u = prefs[Keys.WP_ENC_UNSPLASH_KEY]?.takeIf { it.isNotBlank() }?.let { runCatching { tokenCipher.decrypt(it) }.getOrDefault("") }.orEmpty()
-        val p = prefs[Keys.WP_ENC_PEXELS_KEY]?.takeIf { it.isNotBlank() }?.let { runCatching { tokenCipher.decrypt(it) }.getOrDefault("") }.orEmpty()
-        val x = prefs[Keys.WP_ENC_PIXABAY_KEY]?.takeIf { it.isNotBlank() }?.let { runCatching { tokenCipher.decrypt(it) }.getOrDefault("") }.orEmpty()
-        return Triple(u, p, x)
-    }
 
     private fun parseUsageMap(raw: String?): Map<String, Int> {
         if (raw.isNullOrBlank()) return emptyMap()

@@ -48,7 +48,7 @@ class WallpaperManagerHelper @Inject constructor(
 
             val req = Request.Builder()
                 .url(candidateUrl)
-                .header("User-Agent", "A2Z-DroidHub/2.0")
+                .header("User-Agent", WallpaperNetworkAndImageCache.USER_AGENT)
                 .build()
 
             val response = okHttpClient.newCall(req).execute()
@@ -148,7 +148,6 @@ class WallpaperManagerHelper @Inject constructor(
                 Uri.fromFile(destFile)
             }
 
-            triggerAttributionDownloadCallbackIfNeeded(wallpaper)
             wallpaperDao.recordDownloaded(wallpaper.id, savedUri.toString(), fileName)
             wallpaperDao.insertHistory(
                 WallpaperHistoryEntity(
@@ -186,7 +185,6 @@ class WallpaperManagerHelper @Inject constructor(
                 if (!bitmap.isRecycled) bitmap.recycle()
             }
 
-            triggerAttributionDownloadCallbackIfNeeded(wallpaper)
             val event = when (target) {
                 WallpaperTarget.HOME -> "SET_HOME"
                 WallpaperTarget.LOCK -> "SET_LOCK"
@@ -205,6 +203,10 @@ class WallpaperManagerHelper @Inject constructor(
                 )
             )
         }
+    }
+
+    fun clearImageCaches() {
+        WallpaperNetworkAndImageCache.clearAllWallpaperCaches(context)
     }
 
     suspend fun deleteDownloadedWallpaper(wallpaper: WallpaperEntity): Result<Unit> = withContext(Dispatchers.IO) {
@@ -252,7 +254,7 @@ class WallpaperManagerHelper @Inject constructor(
         val url = selectReachableUrl(wallpaper) ?: return null
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "A2Z-DroidHub/2.0")
+            .header("User-Agent", WallpaperNetworkAndImageCache.USER_AGENT)
             .build()
         return okHttpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
@@ -275,22 +277,6 @@ class WallpaperManagerHelper @Inject constructor(
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-    }
-
-    private suspend fun triggerAttributionDownloadCallbackIfNeeded(wallpaper: WallpaperEntity) {
-        val cb = wallpaper.downloadCallbackUrl
-        if (cb.isBlank() || wallpaper.sourceProvider != WallpaperSourceId.UNSPLASH.name) return
-        val (savedKey, _, _) = runCatching { preferencesRepository.getDecryptedWallpaperApiKeys() }
-            .getOrDefault(Triple("", "", ""))
-        val key = savedKey.ifBlank { BuildConfig.UNSPLASH_ACCESS_KEY }
-        if (key.isBlank()) return
-        runCatching {
-            val req = Request.Builder()
-                .url(cb)
-                .header("Authorization", "Client-ID $key")
-                .build()
-            okHttpClient.newCall(req).execute().close()
-        }
     }
 
     private fun updateProgress(id: String, pct: Float) {

@@ -275,6 +275,7 @@ class ApkDownloadInstallManager @Inject constructor(
                             message = statusMessageOverride ?: "Pending..."
                         )
                     }
+                    AppStoreDownloadService.notifyDownloadStarted(context, app.id)
 
                     val reqBuilder = Request.Builder().url(url)
                     if (existingBytes > 0L) {

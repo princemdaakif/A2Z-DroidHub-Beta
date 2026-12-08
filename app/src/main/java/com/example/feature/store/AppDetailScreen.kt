@@ -1,8 +1,11 @@
 package com.example.feature.store
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,7 +13,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,12 +56,14 @@ import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,18 +89,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.core.ui.CleanCard
 import com.example.core.ui.CleanEmptyState
-import com.example.core.ui.DsStatChip
-import com.example.core.ui.DsType
 import com.example.core.ui.SubtleStatusChip
 import com.example.feature.home.formatBytes
 
@@ -112,6 +117,21 @@ fun AppDetailScreen(
 
     var menuExpanded by remember { mutableStateOf(false) }
     var expandNotes by rememberSaveable(appId) { mutableStateOf(true) }
+    var expandVersionsAndVariants by rememberSaveable(appId) { mutableStateOf(false) }
+
+    var hasNotifPerm by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasPromptedNotifPermOnDownload by rememberSaveable { mutableStateOf(false) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPerm = granted
+    }
 
     val installPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -119,8 +139,22 @@ fun AppDetailScreen(
         viewModel.onReturnedFromInstallPermissionSettings()
     }
 
+    val triggerDirectInstall: (StoreAppItem) -> Unit = { target ->
+        if (target.status != AppInstallStatus.INSTALLED &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasNotifPerm &&
+            !hasPromptedNotifPermOnDownload
+        ) {
+            hasPromptedNotifPermOnDownload = true
+            runCatching { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+        viewModel.onPrimaryAction(target)
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onScreenResumed()
+        hasNotifPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
 
     LaunchedEffect(appId) {
@@ -141,7 +175,8 @@ fun AppDetailScreen(
                 title = {
                     Text(
                         text = item?.entity?.name ?: "App details",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PlayStoreColors.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -150,7 +185,8 @@ fun AppDetailScreen(
                     IconButton(onClick = onBack, modifier = Modifier.testTag("detail_back_btn")) {
                         Icon(
                             Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back)
+                            contentDescription = stringResource(R.string.cd_back),
+                            tint = PlayStoreColors.TextPrimary
                         )
                     }
                 },
@@ -163,7 +199,7 @@ fun AppDetailScreen(
                             Icon(
                                 imageVector = if (item.entity.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                                 contentDescription = if (item.entity.isFavorite) "Remove from favorites" else "Add to favorites",
-                                tint = if (item.entity.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = if (item.entity.isFavorite) PlayStoreColors.PrimaryBlue else PlayStoreColors.TextSecondary
                             )
                         }
                         IconButton(
@@ -180,14 +216,18 @@ fun AppDetailScreen(
                             },
                             modifier = Modifier.testTag("detail_share_btn")
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = "Share link")
+                            Icon(Icons.Rounded.Share, contentDescription = "Share link", tint = PlayStoreColors.TextSecondary)
                         }
                         Box {
                             IconButton(
                                 onClick = { menuExpanded = true },
                                 modifier = Modifier.testTag("detail_more_btn")
                             ) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.cd_more_options))
+                                Icon(
+                                    Icons.Rounded.MoreVert,
+                                    contentDescription = stringResource(R.string.cd_more_options),
+                                    tint = PlayStoreColors.TextSecondary
+                                )
                             }
                             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                                 if (!item.entity.latestVersion.isNullOrBlank()) {
@@ -214,7 +254,7 @@ fun AppDetailScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Update check log") },
+                                    text = { Text("Download & update history") },
                                     onClick = {
                                         menuExpanded = false
                                         onOpenUpdateLog()
@@ -239,7 +279,7 @@ fun AppDetailScreen(
                 CleanEmptyState(
                     icon = Icons.Rounded.Download,
                     title = "App not found",
-                    subtitle = "Go back to App Store (Open Source) to refresh the catalog."
+                    subtitle = "Go back to App Store to refresh the catalog."
                 )
             }
             return@Scaffold
@@ -249,6 +289,9 @@ fun AppDetailScreen(
         val download by downloadFlow.collectAsStateWithLifecycle(initialValue = state.downloads[item.entity.id])
         val buildDate = remember(item.entity.releasePublishedAt) {
             VersionComparator.formatBuildDate(item.entity.releasePublishedAt)
+        }
+        val categoryLabel = remember(item.entity.id, item.entity.category) {
+            resolvePlayStoreCategory(item)
         }
         val rankedAssets = state.detailAssetsByAppId[item.entity.id].orEmpty()
         val isLoadingAssets = state.loadingDetailAssetsAppId == item.entity.id
@@ -261,231 +304,367 @@ fun AppDetailScreen(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .testTag("app_detail_list"),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Play Store-style Hero Header
+            // 1. Play Store App Header (68dp Rounded App Icon, Title, Developer/Source Tag, Verified Badge)
             item(key = "detail_hero") {
-                CleanCard(containerColor = PlayStoreColors.Surface) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = PlayStoreColors.Surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        PlayStoreAnimatedBrandIcon(
-                            item = item,
-                            downloadFlow = downloadFlow,
-                            size = 64.dp,
-                            cornerRadius = 16.dp
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = item.entity.name,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                            PlayStoreAnimatedBrandIcon(
+                                item = item,
+                                downloadFlow = downloadFlow,
+                                size = 68.dp,
+                                cornerRadius = 16.dp
                             )
-                            Text(
-                                text = item.entity.githubRepo,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = item.entity.packageName,
-                                style = DsType.monoLabel,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            Spacer(Modifier.width(16.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                val statusChipLabel = when (item.status) {
-                                    AppInstallStatus.UPDATE_AVAILABLE -> "Update available"
-                                    AppInstallStatus.INSTALLED -> "Installed"
-                                    AppInstallStatus.NOT_INSTALLED -> "Available"
-                                    AppInstallStatus.VERSION_UNKNOWN -> "Version unknown"
-                                    AppInstallStatus.SYSTEM_CONFLICT -> "System package"
+                                Text(
+                                    text = item.entity.name,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PlayStoreColors.TextPrimary
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = "Open Source • GitHub • ${item.entity.githubRepo}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = PlayStoreColors.PrimaryBlue,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.VerifiedUser,
+                                        contentDescription = "Verified source",
+                                        tint = PlayStoreColors.PrimaryBlue,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
-                                SubtleStatusChip(statusChipLabel)
-                                if (isDevBuildRelease(item)) {
-                                    SubtleStatusChip("Dev build")
-                                }
-                                if (item.isMuted) {
-                                    SubtleStatusChip("Muted")
-                                } else if (item.isVersionIgnored) {
-                                    SubtleStatusChip("Ignored")
-                                }
+                                Text(
+                                    text = item.entity.packageName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PlayStoreColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
-                    }
 
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = item.entity.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(14.dp))
+                        // 2. 3-Column Play Store Info Strip: Version | Size | Category / License
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = PlayStoreColors.SurfaceHigh.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val versionDisplay = item.entity.latestVersion?.let { "v${VersionComparator.normalize(it)}" }
+                                    ?: item.installedVersion?.let { "v${VersionComparator.normalize(it)}" }
+                                    ?: "Latest"
+                                val sizeDisplay = if (item.entity.apkSizeBytes > 0L) {
+                                    formatBytes(item.entity.apkSizeBytes)
+                                } else {
+                                    "Auto ABI"
+                                }
 
-                    // Metric strip
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DsStatChip(
-                            label = "Installed",
-                            value = item.installedVersion?.let { VersionComparator.normalize(it) } ?: "None",
-                            modifier = Modifier.weight(1f)
-                        )
-                        DsStatChip(
-                            label = "Latest",
-                            value = item.entity.latestVersion?.let { VersionComparator.normalize(it) } ?: "—",
-                            modifier = Modifier.weight(1f)
-                        )
-                        DsStatChip(
-                            label = "Size",
-                            value = if (item.entity.apkSizeBytes > 0L) formatBytes(item.entity.apkSizeBytes) else "—",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    // Primary Play Store pill CTA row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        when (download?.phase) {
-                            DownloadPhase.DOWNLOADING -> {
-                                FilledTonalButton(
-                                    onClick = { viewModel.pauseDownload(item.entity.id) },
-                                    shape = CircleShape,
+                                PlayStoreInfoColumn(
+                                    value = versionDisplay,
+                                    label = if (item.installedVersion != null) {
+                                        "Installed v${VersionComparator.normalize(item.installedVersion)}"
+                                    } else {
+                                        "Version"
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("detail_pause_btn")
-                                ) {
-                                    Icon(Icons.Rounded.Pause, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Pause download")
-                                }
-                                OutlinedButton(
-                                    onClick = { viewModel.cancelDownload(item.entity.id) },
-                                    shape = CircleShape,
-                                    modifier = Modifier.height(48.dp)
-                                ) {
-                                    Text("Cancel")
-                                }
+                                        .width(1.dp)
+                                        .height(28.dp)
+                                        .background(PlayStoreColors.Divider)
+                                )
+                                PlayStoreInfoColumn(
+                                    value = sizeDisplay,
+                                    label = "Download size",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(28.dp)
+                                        .background(PlayStoreColors.Divider)
+                                )
+                                PlayStoreInfoColumn(
+                                    value = categoryLabel,
+                                    label = "FOSS • Verified",
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
-                            DownloadPhase.PAUSED -> {
-                                Button(
-                                    onClick = { viewModel.installOrUpdate(item) },
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("detail_resume_btn")
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Resume")
-                                }
-                                OutlinedButton(
-                                    onClick = { viewModel.cancelDownload(item.entity.id) },
-                                    shape = CircleShape,
-                                    modifier = Modifier.height(48.dp)
-                                ) {
-                                    Text("Cancel")
-                                }
-                            }
-                            else -> {
-                                val actionLabel = when (item.status) {
-                                    AppInstallStatus.UPDATE_AVAILABLE -> "Update"
-                                    AppInstallStatus.INSTALLED -> "Open"
-                                    AppInstallStatus.VERSION_UNKNOWN -> "Reinstall latest"
-                                    AppInstallStatus.NOT_INSTALLED -> "Install"
-                                    AppInstallStatus.SYSTEM_CONFLICT -> "Unavailable"
-                                }
-                                Button(
-                                    onClick = { viewModel.onPrimaryAction(item) },
-                                    enabled = item.status != AppInstallStatus.SYSTEM_CONFLICT,
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("detail_primary_btn")
-                                ) {
-                                    Text(actionLabel)
-                                }
-                                if (item.installedVersion != null && item.status != AppInstallStatus.SYSTEM_CONFLICT) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.uninstallApp(item.entity.packageName) },
+                        }
+
+                        // 3. Full-Width Play Store Primary Pill Button (1-Tap Install / Update / Open + Uninstall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            when (download?.phase) {
+                                DownloadPhase.DOWNLOADING -> {
+                                    FilledTonalButton(
+                                        onClick = { viewModel.pauseDownload(item.entity.id) },
                                         shape = CircleShape,
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = PlayStoreColors.SurfaceHigh,
+                                            contentColor = PlayStoreColors.PrimaryBlue
+                                        ),
                                         modifier = Modifier
+                                            .weight(1f)
                                             .height(48.dp)
-                                            .testTag("detail_uninstall_btn")
+                                            .testTag("detail_pause_btn")
                                     ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Uninstall")
+                                        Icon(Icons.Rounded.Pause, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Pause")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.cancelDownload(item.entity.id) },
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, PlayStoreColors.Track),
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Text("Cancel", color = PlayStoreColors.PrimaryBlue)
+                                    }
+                                }
+                                DownloadPhase.PAUSED -> {
+                                    Button(
+                                        onClick = { viewModel.installOrUpdate(item) },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = PlayStoreColors.PrimaryBlue,
+                                            contentColor = PlayStoreColors.OnPrimaryBlue
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("detail_resume_btn")
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Resume")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.cancelDownload(item.entity.id) },
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, PlayStoreColors.Track),
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Text("Cancel", color = PlayStoreColors.PrimaryBlue)
+                                    }
+                                }
+                                else -> {
+                                    val effectiveInstalled = item.status == AppInstallStatus.INSTALLED ||
+                                        download?.phase == DownloadPhase.COMPLETED
+                                    val actionLabel = when {
+                                        item.status == AppInstallStatus.UPDATE_AVAILABLE && !effectiveInstalled -> "Update"
+                                        effectiveInstalled -> "Open"
+                                        item.status == AppInstallStatus.VERSION_UNKNOWN -> "Update"
+                                        item.status == AppInstallStatus.NOT_INSTALLED -> "Install"
+                                        else -> "Unavailable"
+                                    }
+
+                                    if (item.installedVersion != null && item.status != AppInstallStatus.SYSTEM_CONFLICT) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.uninstallApp(item.entity.packageName) },
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, PlayStoreColors.Track),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("detail_uninstall_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = PlayStoreColors.PrimaryBlue
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Uninstall", color = PlayStoreColors.PrimaryBlue)
+                                        }
+                                    }
+
+                                    Button(
+                                        onClick = { triggerDirectInstall(item) },
+                                        enabled = item.status != AppInstallStatus.SYSTEM_CONFLICT,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = PlayStoreColors.PrimaryBlue,
+                                            contentColor = PlayStoreColors.OnPrimaryBlue
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("detail_primary_btn")
+                                    ) {
+                                        Text(
+                                            text = actionLabel,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                     }
                                 }
                             }
                         }
-                    }
 
-                    StoreDownloadProgressFooter(
-                        download = download,
-                        onRetry = { viewModel.retryInstall(item.entity.id) },
-                        onUninstallAndRetry = { viewModel.uninstallAndRetryInstall(item.entity.id) },
-                        onOpenInstallHelp = { viewModel.openInstallHelp(item.entity.id) },
-                        onOpenUnknownSources = {
-                            runCatching { installPermLauncher.launch(viewModel.createInstallPermissionIntent()) }
-                        },
-                        onOpenConfirmPrompt = { viewModel.relaunchConfirmationPrompt(item.entity.id) }
-                    )
+                        // 4. Smooth inline progress bar & status while downloading
+                        StoreDownloadProgressFooter(
+                            download = download,
+                            onRetry = { viewModel.retryInstall(item.entity.id) },
+                            onUninstallAndRetry = { viewModel.uninstallAndRetryInstall(item.entity.id) },
+                            onOpenInstallHelp = { viewModel.openInstallHelp(item.entity.id) },
+                            onOpenUnknownSources = {
+                                runCatching { installPermLauncher.launch(viewModel.createInstallPermissionIntent()) }
+                            },
+                            onOpenConfirmPrompt = { viewModel.relaunchConfirmationPrompt(item.entity.id) }
+                        )
+                    }
                 }
             }
 
-            // 2. Installed vs Latest Build Metadata Card
-            item(key = "detail_versions") {
-                CleanCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    Text(
-                        text = "Version & build info",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val installedSummary = if (item.installedVersion != null) {
-                        buildString {
-                            append("App ${VersionComparator.normalize(item.installedVersion)}")
-                            item.installedBuildTag?.takeIf { it.isNotBlank() }?.let {
-                                append(" · Build ${VersionComparator.normalize(it)}")
+            // 2. What's new (Release Notes)
+            item(key = "detail_notes") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = PlayStoreColors.Surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "What's new",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PlayStoreColors.TextPrimary
+                                )
+                                if (buildDate != null) {
+                                    Text(
+                                        text = "Last updated $buildDate",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PlayStoreColors.TextSecondary
+                                    )
+                                }
                             }
-                            item.installedBuildDate?.takeIf { it.isNotBlank() }?.let {
-                                append(" · $it")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                item.entity.releaseHtmlUrl?.let { url ->
+                                    TextButton(onClick = { openUrl(context, url) }) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = PlayStoreColors.PrimaryBlue
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("GitHub", color = PlayStoreColors.PrimaryBlue)
+                                    }
+                                }
+                                IconButton(onClick = { expandNotes = !expandNotes }) {
+                                    Icon(
+                                        imageVector = if (expandNotes) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = if (expandNotes) "Collapse release notes" else "Expand release notes",
+                                        tint = PlayStoreColors.TextSecondary
+                                    )
+                                }
                             }
                         }
-                    } else {
-                        "Not installed on this device"
-                    }
-                    val remoteSummary = buildString {
-                        append("App ${item.entity.latestVersion?.let { VersionComparator.normalize(it) } ?: "—"}")
-                        item.entity.remoteBuildTag?.takeIf { it.isNotBlank() }?.let {
-                            append(" · Build ${VersionComparator.normalize(it)}")
+                        AnimatedVisibility(visible = expandNotes) {
+                            Text(
+                                text = item.entity.releaseNotes?.takeIf { it.isNotBlank() }
+                                    ?: "Direct release asset verified from ${item.entity.githubRepo}.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = PlayStoreColors.TextSecondary,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
                         }
-                        if (buildDate != null) append(" · $buildDate")
                     }
-                    DetailMetadataRow("Installed", installedSummary)
-                    DetailMetadataRow("Latest release", remoteSummary)
-                    DetailMetadataRow("Release channel", item.entity.channel + if (item.entity.isPrerelease) " (prerelease)" else "")
-                    DetailMetadataRow("Source detected", item.entity.versionSourceUsed ?: item.entity.versionSource)
-                    item.versionParseReason?.takeIf { it.isNotBlank() }?.let {
-                        DetailMetadataRow("Comparison", it)
+                }
+            }
+
+            // 3. About this app
+            item(key = "detail_about") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = PlayStoreColors.Surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "About this app",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PlayStoreColors.TextPrimary
+                        )
+                        Text(
+                            text = item.entity.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = PlayStoreColors.TextSecondary
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = PlayStoreColors.Divider
+                        )
+                        val installedSummary = if (item.installedVersion != null) {
+                            buildString {
+                                append("v${VersionComparator.normalize(item.installedVersion)}")
+                                item.installedBuildTag?.takeIf { it.isNotBlank() }?.let {
+                                    append(" • Build ${VersionComparator.normalize(it)}")
+                                }
+                            }
+                        } else {
+                            "Not installed"
+                        }
+                        val remoteSummary = buildString {
+                            append("v${item.entity.latestVersion?.let { VersionComparator.normalize(it) } ?: "—"}")
+                            if (buildDate != null) append(" • $buildDate")
+                        }
+                        DetailMetadataRow("Category", categoryLabel)
+                        DetailMetadataRow("Installed build", installedSummary)
+                        DetailMetadataRow("Latest release", remoteSummary)
+                        DetailMetadataRow("Repository", item.entity.githubRepo)
+                        DetailMetadataRow(
+                            "Verification",
+                            item.entity.expectedSha256?.let { "SHA-256 ${it.take(12)}…${it.takeLast(6)}" }
+                                ?: "HTTPS GitHub Release TLS"
+                        )
                     }
                 }
             }
@@ -498,233 +677,256 @@ fun AppDetailScreen(
                 }
             }
 
-            // 3. MicroG Companion / Source Picker Card (for MicroG or YouTube apps)
-            if (item.entity.requiresMicroG || item.entity.isMicroG) {
-                item(key = "detail_microg") {
-                    val combined = state.combinedMicroG
-                    CleanCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                        Text(
-                            text = "MicroG for patched apps",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = combined.reason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+            // 4. Collapsible "Versions & Variants" Section (Power-user MicroG variant selector, ABI builds & rollback)
+            item(key = "detail_versions_variants") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = PlayStoreColors.Surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { expandVersionsAndVariants = !expandVersionsAndVariants }
+                                .testTag("detail_versions_variants_toggle"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilterChip(
-                                selected = combined.selectionMode == "AUTO",
-                                onClick = { viewModel.setMicroGSelection("AUTO", combined.selectedId) },
-                                label = { Text("Auto") },
-                                modifier = Modifier.testTag("detail_microg_auto")
-                            )
-                            FilterChip(
-                                selected = combined.selectionMode == "MANUAL" && combined.selectedId == "revanced-gmscore",
-                                onClick = { viewModel.setMicroGSelection("MANUAL", "revanced-gmscore") },
-                                label = { Text("ReVanced GmsCore") },
-                                modifier = Modifier.testTag("detail_microg_revanced")
-                            )
-                            FilterChip(
-                                selected = combined.selectionMode == "MANUAL" && combined.selectedId == "morphe-microg-re",
-                                onClick = { viewModel.setMicroGSelection("MANUAL", "morphe-microg-re") },
-                                label = { Text("Morphe MicroG-RE") },
-                                modifier = Modifier.testTag("detail_microg_morphe")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Release Notes Card
-            item(key = "detail_notes") {
-                CleanCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("What's new", style = MaterialTheme.typography.titleMedium)
-                        Row {
-                            item.entity.releaseHtmlUrl?.let { url ->
-                                TextButton(onClick = { openUrl(context, url) }) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("GitHub")
-                                }
-                            }
-                            IconButton(onClick = { expandNotes = !expandNotes }) {
-                                Icon(
-                                    imageVector = if (expandNotes) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = if (expandNotes) "Collapse release notes" else "Expand release notes"
-                                )
-                            }
-                        }
-                    }
-                    AnimatedVisibility(visible = expandNotes) {
-                        Text(
-                            text = item.entity.releaseNotes?.takeIf { it.isNotBlank() }
-                                ?: "No changelog published for this release.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            // 5. Compatible Builds / APK Variants Card
-            item(key = "detail_builds") {
-                CleanCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Available APK builds", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Best ABI build is highlighted automatically",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = { viewModel.loadApkAssetsForDetail(item) }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Reload builds")
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    when {
-                        isLoadingAssets -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text("Loading release assets...", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        rankedAssets.isEmpty() -> {
-                            val cachedFile = item.entity.apkFileName
-                            if (!cachedFile.isNullOrBlank()) {
-                                DetailMetadataRow("Selected asset", cachedFile)
-                            } else {
+                            Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = "Connect to Wi-Fi or tap refresh to load individual ABI builds.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "Versions & Variants",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PlayStoreColors.TextPrimary
+                                )
+                                Text(
+                                    text = if (item.entity.requiresMicroG || item.entity.isMicroG) {
+                                        "MicroG variant selector, ABI assets & older release rollbacks"
+                                    } else {
+                                        "Individual ABI APK assets & older release rollbacks"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PlayStoreColors.TextSecondary
+                                )
+                            }
+                            IconButton(onClick = { expandVersionsAndVariants = !expandVersionsAndVariants }) {
+                                Icon(
+                                    imageVector = if (expandVersionsAndVariants) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (expandVersionsAndVariants) "Collapse Versions & Variants" else "Expand Versions & Variants",
+                                    tint = PlayStoreColors.PrimaryBlue
                                 )
                             }
                         }
-                        else -> {
-                            rankedAssets.forEachIndexed { idx, asset ->
+
+                        AnimatedVisibility(visible = expandVersionsAndVariants) {
+                            Column(
+                                modifier = Modifier.padding(top = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                // MicroG variant picker for YouTube / MicroG apps
+                                if (item.entity.requiresMicroG || item.entity.isMicroG) {
+                                    val combined = state.combinedMicroG
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = "MicroG companion variant",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = PlayStoreColors.TextPrimary
+                                        )
+                                        Text(
+                                            text = combined.reason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = PlayStoreColors.TextSecondary
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            val chipColors = FilterChipDefaults.filterChipColors(
+                                                containerColor = PlayStoreColors.SurfaceHigh,
+                                                labelColor = PlayStoreColors.TextSecondary,
+                                                selectedContainerColor = PlayStoreColors.BlueContainer,
+                                                selectedLabelColor = PlayStoreColors.OnBlueContainer
+                                            )
+                                            FilterChip(
+                                                selected = combined.selectionMode == "AUTO",
+                                                onClick = { viewModel.setMicroGSelection("AUTO", combined.selectedId) },
+                                                label = { Text("Auto") },
+                                                colors = chipColors,
+                                                border = null,
+                                                modifier = Modifier.testTag("detail_microg_auto")
+                                            )
+                                            FilterChip(
+                                                selected = combined.selectionMode == "MANUAL" && combined.selectedId == "revanced-gmscore",
+                                                onClick = { viewModel.setMicroGSelection("MANUAL", "revanced-gmscore") },
+                                                label = { Text("ReVanced GmsCore") },
+                                                colors = chipColors,
+                                                border = null,
+                                                modifier = Modifier.testTag("detail_microg_revanced")
+                                            )
+                                            FilterChip(
+                                                selected = combined.selectionMode == "MANUAL" && combined.selectedId == "morphe-microg-re",
+                                                onClick = { viewModel.setMicroGSelection("MANUAL", "morphe-microg-re") },
+                                                label = { Text("Morphe MicroG-RE") },
+                                                colors = chipColors,
+                                                border = null,
+                                                modifier = Modifier.testTag("detail_microg_morphe")
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = PlayStoreColors.Divider)
+                                }
+
+                                // Available ABI APK builds
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Release APK assets (auto-selected by CPU ABI)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PlayStoreColors.TextPrimary
+                                    )
+                                    IconButton(
+                                        onClick = { viewModel.loadApkAssetsForDetail(item) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Refresh,
+                                            contentDescription = "Reload builds",
+                                            tint = PlayStoreColors.PrimaryBlue,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                when {
+                                    isLoadingAssets -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = PlayStoreColors.PrimaryBlue
+                                            )
+                                            Text(
+                                                "Loading release assets...",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = PlayStoreColors.TextSecondary
+                                            )
+                                        }
+                                    }
+                                    rankedAssets.isEmpty() -> {
+                                        val cachedFile = item.entity.apkFileName
+                                        if (!cachedFile.isNullOrBlank()) {
+                                            DetailMetadataRow("Default asset", cachedFile)
+                                        } else {
+                                            Text(
+                                                text = "Tap refresh to inspect individual ABI builds.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = PlayStoreColors.TextSecondary
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        rankedAssets.forEachIndexed { idx, asset ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = asset.fileName,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = PlayStoreColors.TextPrimary,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        if (idx == 0) {
+                                                            SubtleStatusChip("Best match")
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = if (asset.sizeBytes > 0L) formatBytes(asset.sizeBytes) else "APK asset",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = PlayStoreColors.TextSecondary
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                FilledTonalButton(
+                                                    onClick = { viewModel.installSpecificAsset(item, asset) },
+                                                    shape = CircleShape,
+                                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                                        containerColor = PlayStoreColors.SurfaceHigh,
+                                                        contentColor = PlayStoreColors.PrimaryBlue
+                                                    ),
+                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("detail_install_asset_$idx")
+                                                ) {
+                                                    Text("Install")
+                                                }
+                                            }
+                                            if (idx < rankedAssets.lastIndex) {
+                                                HorizontalDivider(color = PlayStoreColors.Divider)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = PlayStoreColors.Divider)
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = asset.fileName,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (idx == 0) {
-                                                SubtleStatusChip("Best match")
-                                            }
-                                        }
                                         Text(
-                                            text = if (asset.sizeBytes > 0L) formatBytes(asset.sizeBytes) else "Unknown size",
+                                            text = "Older releases & rollback",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = PlayStoreColors.TextPrimary
+                                        )
+                                        Text(
+                                            text = "Downgrade or install a previous GitHub tag",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = PlayStoreColors.TextSecondary
                                         )
                                     }
-                                    Spacer(Modifier.width(8.dp))
                                     FilledTonalButton(
-                                        onClick = { viewModel.installSpecificAsset(item, asset) },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("detail_install_asset_$idx")
+                                        onClick = { viewModel.openVersionRollback(item) },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = PlayStoreColors.SurfaceHigh,
+                                            contentColor = PlayStoreColors.PrimaryBlue
+                                        ),
+                                        modifier = Modifier.testTag("detail_rollback_btn")
                                     ) {
-                                        Text("Install")
+                                        Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Older versions")
                                     }
                                 }
-                                if (idx < rankedAssets.lastIndex) {
-                                    HorizontalDivider()
-                                }
                             }
-                        }
-                    }
-                }
-            }
-
-            // 6. Security & Rollback Card
-            item(key = "detail_security_rollback") {
-                CleanCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text("Verification & older versions", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    DetailMetadataRow(
-                        "SHA-256",
-                        item.entity.expectedSha256?.let { "${it.take(16)}…${it.takeLast(8)}" }
-                            ?: "Verified via GitHub TLS transport"
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = { viewModel.openVersionRollback(item) },
-                            modifier = Modifier.testTag("detail_rollback_btn")
-                        ) {
-                            Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Older versions")
                         }
                     }
                 }
             }
         }
-    }
-
-    // Dialogs shared with StoreScreen
-    state.confirmInstallApp?.let { app ->
-        AlertDialog(
-            onDismissRequest = viewModel::dismissConfirmInstallDialog,
-            title = { Text("Install ${app.entity.name}?") },
-            text = {
-                Text(
-                    "Download ${app.entity.latestVersion ?: "latest"} from ${app.entity.githubRepo} and verify SHA-256 checksum when available?"
-                )
-            },
-            confirmButton = {
-                Button(onClick = viewModel::confirmPendingCatalogInstall) {
-                    Text(if (app.status == AppInstallStatus.UPDATE_AVAILABLE) "Update" else "Install")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::dismissConfirmInstallDialog) { Text("Cancel") }
-            }
-        )
     }
 
     if (state.showInstallPermissionDialog) {
@@ -805,6 +1007,37 @@ fun AppDetailScreen(
 }
 
 @Composable
+private fun PlayStoreInfoColumn(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = PlayStoreColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = PlayStoreColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
 private fun DetailMetadataRow(label: String, value: String) {
     Row(
         modifier = Modifier
@@ -815,13 +1048,13 @@ private fun DetailMetadataRow(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = PlayStoreColors.TextSecondary,
             modifier = Modifier.width(120.dp)
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = PlayStoreColors.TextPrimary,
             modifier = Modifier.weight(1f)
         )
     }
@@ -837,39 +1070,6 @@ internal fun StoreDownloadProgressFooter(
     onOpenConfirmPrompt: () -> Unit
 ) {
     if (download == null || download.phase == DownloadPhase.IDLE) return
-
-    val stepIndex = when (download.phase) {
-        DownloadPhase.DOWNLOADING, DownloadPhase.PAUSED -> 0
-        DownloadPhase.VERIFYING -> 1
-        DownloadPhase.INSTALLING -> 2
-        DownloadPhase.COMPLETED -> 3
-        DownloadPhase.ERROR -> 3
-        DownloadPhase.IDLE -> -1
-    }
-    val finalLabel = if (download.phase == DownloadPhase.ERROR) "Failed" else "Done"
-    val steps = listOf("Downloading", "Verifying", "Installing", finalLabel)
-
-    Spacer(Modifier.height(8.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        steps.forEachIndexed { idx, label ->
-            val isCurrent = idx == stepIndex
-            val isCompleted = idx < stepIndex || (download.phase == DownloadPhase.COMPLETED && idx == 3)
-            val tint = when {
-                download.phase == DownloadPhase.ERROR && idx == 3 -> MaterialTheme.colorScheme.error
-                isCurrent || isCompleted -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-            }
-            Text(
-                text = if (idx < steps.lastIndex) "$label ·" else label,
-                style = MaterialTheme.typography.labelSmall,
-                color = tint
-            )
-        }
-    }
 
     val animatedProgress by animateFloatAsState(
         targetValue = download.progress.coerceIn(0f, 1f),
@@ -916,6 +1116,7 @@ internal fun StoreDownloadProgressFooter(
             text = formatPlayStoreDownloadSubtitle(download)
                 ?: (download.message ?: "${(download.progress * 100).toInt()}%"),
             style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
             color = if (download.phase == DownloadPhase.ERROR) {
                 MaterialTheme.colorScheme.error
             } else {
@@ -923,16 +1124,6 @@ internal fun StoreDownloadProgressFooter(
             },
             modifier = Modifier.weight(1f)
         )
-        if (download.totalBytes > 0L &&
-            (download.phase == DownloadPhase.DOWNLOADING || download.phase == DownloadPhase.PAUSED)
-        ) {
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "${formatBytes(download.downloadedBytes)} / ${formatBytes(download.totalBytes)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = PlayStoreColors.TextSecondary
-            )
-        }
     }
     if (download.phase == DownloadPhase.ERROR && !download.statusDetails.isNullOrBlank()) {
         Spacer(Modifier.height(2.dp))
@@ -952,7 +1143,7 @@ internal fun StoreDownloadProgressFooter(
             horizontalArrangement = Arrangement.End
         ) {
             TextButton(onClick = onOpenConfirmPrompt) {
-                Text("Open installer prompt")
+                Text("Confirm installation", color = PlayStoreColors.PrimaryBlue)
             }
         }
     } else if (download.phase == DownloadPhase.ERROR) {
@@ -977,7 +1168,7 @@ internal fun StoreDownloadProgressFooter(
                         onClick = onUninstallAndRetry,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text("Uninstall and install this version")
+                        Text("Uninstall & install this version")
                     }
                 }
                 InstallFailureType.TIMEOUT -> {

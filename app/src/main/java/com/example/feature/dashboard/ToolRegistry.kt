@@ -109,9 +109,9 @@ object ToolRegistry {
         ToolRegistryEntry("transfer_diagnostics", "Transfer Diagnostics", "8-point connection test, 5 MB speed check & transfer log", Icons.Rounded.NetworkCheck, ToolCategory.TRANSFER_SHARE, "PC & Diagnostics"),
 
         // =========================================================================
-        // 2. APP STORE (OPEN SOURCE) — includes Debloater & Freezer
+        // 2. APPS & MANAGER — includes App Store, Debloater & Freezer
         // =========================================================================
-        ToolRegistryEntry("apps_store", "App Store (Open Source)", "Open-source apps, patched builds & smart update tracking", Icons.Rounded.Apps, ToolCategory.APPS_PACKAGES, "Catalog & Manage", route = "apps"),
+        ToolRegistryEntry("apps_store", "App Store", "Open-source apps, patched builds & smart update tracking", Icons.Rounded.Apps, ToolCategory.APPS_PACKAGES, "Catalog & Manage", route = "apps"),
         ToolRegistryEntry("app_manager", "App Manager", "User & system apps, size, target SDK & APK export", Icons.Rounded.Apps, ToolCategory.APPS_PACKAGES, "Catalog & Manage"),
         ToolRegistryEntry("shizuku_debloater", "Debloater", "UAD catalog, brand presets & User 0 removal with restore", Icons.Rounded.DeleteSweep, ToolCategory.APPS_PACKAGES, "Pro Controls", tier = ToolTier.PRO),
         ToolRegistryEntry("shizuku_freezer", "App Freezer", "Freeze, Hide, Suspend, colored groups, shortcuts & QS tile", Icons.Rounded.AcUnit, ToolCategory.APPS_PACKAGES, "Pro Controls", tier = ToolTier.PRO),

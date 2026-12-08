@@ -38,7 +38,7 @@ enum class ToolCategory(
     val isHero: Boolean = false
 ) {
     TRANSFER_SHARE("Transfer and Share", isHero = true),
-    APPS_PACKAGES("App Store (Open Source)", isHero = true),
+    APPS_PACKAGES("Apps & Manager", isHero = true),
     NETWORK_PRIVACY("Network and Privacy", isHero = true),
     DEVICE_HEALTH("Device and Health"),
     BATTERY_POWER("Battery and Power"),

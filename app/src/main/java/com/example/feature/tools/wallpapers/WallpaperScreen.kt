@@ -332,7 +332,6 @@ fun WallpaperScreen(
                         sourceHealth = ui.sourceHealth,
                         cachedCount = allWallpapers.size,
                         onUpdateSettings = viewModel::updateWallpaperSettings,
-                        onSaveApiKeys = viewModel::saveApiKeys,
                         onTestNotification = viewModel::triggerManualDailyNotificationTest,
                         onClearCache = viewModel::clearTransientCache
                     )

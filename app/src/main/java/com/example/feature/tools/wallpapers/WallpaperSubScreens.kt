@@ -450,15 +450,15 @@ fun WallpaperSettingsTab(
         dailyNotif: Boolean?,
         wifiOnly: Boolean?,
         defaultQuality: String?,
-        autoApply: String?
+        autoApply: String?,
+        lowDataMode: Boolean?,
+        enabledSourcesCsv: String?
     ) -> Unit,
-    onSaveApiKeys: (String?, String?, String?) -> Unit,
     onTestNotification: () -> Unit,
     onClearCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var showKeysDialog by remember { mutableStateOf(false) }
     var hasNotifPerm by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -467,7 +467,7 @@ fun WallpaperSettingsTab(
     }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasNotifPerm = granted
-        if (granted) onUpdateSettings(null, true, null, null, null)
+        if (granted) onUpdateSettings(null, true, null, null, null, null, null)
     }
 
     LazyColumn(
@@ -477,7 +477,17 @@ fun WallpaperSettingsTab(
     ) {
         item(key = "wp_set_sync") {
             WpGlassCard {
-                Text("Daily Sync & Alerts", style = DsType.titleSmall, color = WpPalette.TextPrimary)
+                Text("Daily Sync & Fast Data Mode", style = DsType.titleSmall, color = WpPalette.TextPrimary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Low Data Mode (Fast Thumbnails)", style = DsType.body, color = WpPalette.TextPrimary)
+                        Text("Loads ~25 KB grid thumbnails for instant scrolling on slow networks", style = DsType.labelSmall, color = WpPalette.TextSecondary)
+                    }
+                    Switch(
+                        checked = settings.wallpaperLowDataMode,
+                        onCheckedChange = { onUpdateSettings(null, null, null, null, null, it, null) }
+                    )
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Automatic daily wallpaper updates", style = DsType.body, color = WpPalette.TextPrimary)
@@ -485,7 +495,7 @@ fun WallpaperSettingsTab(
                     }
                     Switch(
                         checked = settings.wallpaperDailySyncEnabled,
-                        onCheckedChange = { onUpdateSettings(it, null, null, null, null) }
+                        onCheckedChange = { onUpdateSettings(it, null, null, null, null, null, null) }
                     )
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -499,7 +509,7 @@ fun WallpaperSettingsTab(
                             if (checked && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             } else {
-                                onUpdateSettings(null, checked, null, null, null)
+                                onUpdateSettings(null, checked, null, null, null, null, null)
                             }
                         }
                     )
@@ -511,7 +521,7 @@ fun WallpaperSettingsTab(
                     }
                     Switch(
                         checked = settings.wallpaperWifiOnly,
-                        onCheckedChange = { onUpdateSettings(null, null, it, null, null) }
+                        onCheckedChange = { onUpdateSettings(null, null, it, null, null, null, null) }
                     )
                 }
                 OutlinedButton(
@@ -540,7 +550,7 @@ fun WallpaperSettingsTab(
                     items(options, key = { it.first }) { (key, label) ->
                         FilterChip(
                             selected = settings.wallpaperDefaultQuality == key,
-                            onClick = { onUpdateSettings(null, null, null, key, null) },
+                            onClick = { onUpdateSettings(null, null, null, key, null, null, null) },
                             label = { Text(label) }
                         )
                     }
@@ -551,7 +561,7 @@ fun WallpaperSettingsTab(
                     items(targets, key = { it.first }) { (key, label) ->
                         FilterChip(
                             selected = settings.wallpaperAutoApplyTarget == key,
-                            onClick = { onUpdateSettings(null, null, null, null, key) },
+                            onClick = { onUpdateSettings(null, null, null, null, key, null, null) },
                             label = { Text(label) }
                         )
                     }
@@ -561,25 +571,14 @@ fun WallpaperSettingsTab(
 
         item(key = "wp_set_sources") {
             WpGlassCard {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Multi-API Sources & Fallback", style = DsType.titleSmall, color = WpPalette.TextPrimary)
-                        Text("Automatic failover if any source is rate-limited or offline", style = DsType.labelSmall, color = WpPalette.TextSecondary)
-                    }
-                    OutlinedButton(onClick = { showKeysDialog = true }, shape = CircleShape) {
-                        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Keys")
-                    }
+                Column(Modifier.fillMaxWidth()) {
+                    Text("Free Keyless Wallpaper Sources", style = DsType.titleSmall, color = WpPalette.TextPrimary)
+                    Text("100% open & free APIs — no API keys or tokens required", style = DsType.labelSmall, color = WpPalette.TextSecondary)
                 }
                 sourceHealth.forEach { st ->
                     val statusColor = when (st.state) {
                         SourceState.OK, SourceState.READY -> WpPalette.EmeraldOk
-                        SourceState.KEY_MISSING -> WpPalette.TextSecondary
+                        SourceState.DISABLED -> WpPalette.TextSecondary
                         SourceState.RATE_LIMITED -> WpPalette.Gold4K
                         SourceState.ERROR -> WpPalette.CoralErr
                     }
@@ -607,7 +606,7 @@ fun WallpaperSettingsTab(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Cached Wallpapers ($cachedCount)", style = DsType.titleSmall, color = WpPalette.TextPrimary)
-                        Text("Keep favorites & downloaded wallpapers, clear temporary feed cache", style = DsType.labelSmall, color = WpPalette.TextSecondary)
+                        Text("Keep favorites & downloaded wallpapers, clear temporary feed & image cache", style = DsType.labelSmall, color = WpPalette.TextSecondary)
                     }
                     OutlinedButton(onClick = onClearCache, shape = CircleShape) {
                         Text("Clear Cache")
@@ -615,60 +614,5 @@ fun WallpaperSettingsTab(
                 }
             }
         }
-    }
-
-    if (showKeysDialog) {
-        var unsplash by remember { mutableStateOf("") }
-        var pexels by remember { mutableStateOf("") }
-        var pixabay by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showKeysDialog = false },
-            title = { Text("Optional Photo API Keys") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Open sources (Wallhaven, Openverse, Wikimedia Commons, NASA, Picsum) work automatically. Optionally add encrypted keys for Unsplash, Pexels, or Pixabay:",
-                        style = DsType.bodySecondary
-                    )
-                    OutlinedTextField(
-                        value = unsplash,
-                        onValueChange = { unsplash = it },
-                        label = { Text(if (settings.wallpaperHasUnsplashKey) "Unsplash Access Key (Configured)" else "Unsplash Access Key") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = pexels,
-                        onValueChange = { pexels = it },
-                        label = { Text(if (settings.wallpaperHasPexelsKey) "Pexels API Key (Configured)" else "Pexels API Key") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = pixabay,
-                        onValueChange = { pixabay = it },
-                        label = { Text(if (settings.wallpaperHasPixabayKey) "Pixabay API Key (Configured)" else "Pixabay API Key") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onSaveApiKeys(
-                        unsplash.takeIf { it.isNotBlank() },
-                        pexels.takeIf { it.isNotBlank() },
-                        pixabay.takeIf { it.isNotBlank() }
-                    )
-                    showKeysDialog = false
-                }) { Text("Save Keys") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showKeysDialog = false }) { Text("Cancel") }
-            }
-        )
     }
 }

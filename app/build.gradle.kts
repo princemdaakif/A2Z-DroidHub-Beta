@@ -15,15 +15,17 @@ android {
 
   defaultConfig {
     val releaseVersion = com.example.core.version.ReleaseVersioning.fromEnv(System.getenv("RELEASE_TAG"))
+    val propVersionCode = (project.findProperty("VERSION_CODE")?.toString() ?: System.getenv("VERSION_CODE"))?.toIntOrNull()
+    val propVersionName = (project.findProperty("VERSION_NAME")?.toString() ?: System.getenv("VERSION_NAME"))?.takeIf { it.isNotBlank() }
     applicationId = "com.deviceinfo.aakif"
     minSdk = 28
     targetSdk = 36
-    versionCode = releaseVersion.versionCode
-    versionName = releaseVersion.versionName
+    versionCode = propVersionCode ?: releaseVersion.versionCode
+    versionName = propVersionName ?: releaseVersion.versionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
-      abiFilters += "arm64-v8a"
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
     }
     fun escapeBuildConfig(raw: String?): String =
       "\"" + (raw ?: "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
@@ -32,9 +34,6 @@ android {
     buildConfigField("String", "AMAZON_PARTNER_TAG", escapeBuildConfig(System.getenv("AMAZON_PARTNER_TAG")))
     buildConfigField("String", "FLIPKART_AFFILIATE_ID", escapeBuildConfig(System.getenv("FLIPKART_AFFILIATE_ID")))
     buildConfigField("String", "FLIPKART_AFFILIATE_TOKEN", escapeBuildConfig(System.getenv("FLIPKART_AFFILIATE_TOKEN")))
-    buildConfigField("String", "UNSPLASH_ACCESS_KEY", escapeBuildConfig(System.getenv("UNSPLASH_ACCESS_KEY")))
-    buildConfigField("String", "PEXELS_API_KEY", escapeBuildConfig(System.getenv("PEXELS_API_KEY")))
-    buildConfigField("String", "PIXABAY_API_KEY", escapeBuildConfig(System.getenv("PIXABAY_API_KEY")))
     buildConfigField("boolean", "IS_FULL_VERSION", "true")
   }
 
@@ -64,6 +63,7 @@ android {
 
   buildTypes {
     release {
+      isDebuggable = false
       isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = true

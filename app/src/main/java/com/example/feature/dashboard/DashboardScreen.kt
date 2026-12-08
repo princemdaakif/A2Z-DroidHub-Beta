@@ -617,7 +617,7 @@ fun DashboardScreen(
                 }
 
                 if (state.matchedApps.isNotEmpty()) {
-                    item(key = "search_apps_hdr") { DsSectionHeader("App Store (Open Source) (${state.matchedApps.size})") }
+                    item(key = "search_apps_hdr") { DsSectionHeader("App Store (${state.matchedApps.size})") }
                     item(key = "search_apps_card") {
                         DsSurfaceCard(contentPadding = PaddingValues(vertical = DesignTokens.SpaceXs)) {
                             state.matchedApps.take(8).forEachIndexed { idx, app ->
@@ -1034,8 +1034,8 @@ fun DashboardScreen(
                             )
                             GridCategoryBox(
                                 category = cat,
-                                title = if (cat == ToolCategory.APPS_PACKAGES) "App Store" else cat.title,
-                                subtitleTag = if (cat == ToolCategory.APPS_PACKAGES) "Open Source" else null,
+                                title = cat.title,
+                                subtitleTag = null,
                                 subtitle = dashboardCategorySubtitle(cat),
                                 count = count,
                                 badgeCount = if (cat == ToolCategory.APPS_PACKAGES) state.updatesCount else 0,
@@ -1802,7 +1802,7 @@ fun dashboardCategoryIcon(category: ToolCategory): ImageVector = when (category)
 
 fun dashboardCategorySubtitle(category: ToolCategory): String = when (category) {
     ToolCategory.TRANSFER_SHARE -> "Quick Share, Phone Clone & PC Link"
-    ToolCategory.APPS_PACKAGES -> "App catalog, Debloater, Freezer & APK"
+    ToolCategory.APPS_PACKAGES -> "App Store, Debloater, Freezer & APK"
     ToolCategory.NETWORK_PRIVACY -> "Firewall, Local VPN, DNS & Wi-Fi"
     ToolCategory.DEVICE_HEALTH -> "Health check, specs & hardware tests"
     ToolCategory.BATTERY_POWER -> "Charger wattage, battery & thermal log"
@@ -1830,7 +1830,7 @@ fun dashboardWhatYouCanDoHere(category: ToolCategory): String = when (category) 
 
 fun shortCategoryLabel(category: ToolCategory): String = when (category) {
     ToolCategory.TRANSFER_SHARE -> "Transfer"
-    ToolCategory.APPS_PACKAGES -> "App Store"
+    ToolCategory.APPS_PACKAGES -> "Apps & Manager"
     ToolCategory.NETWORK_PRIVACY -> "Network"
     ToolCategory.DEVICE_HEALTH -> "Device"
     ToolCategory.BATTERY_POWER -> "Battery"

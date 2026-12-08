@@ -818,6 +818,12 @@
             </intent-filter>
         </service>
 
+        <!-- App Store Download & Auto-Install Foreground Service -->
+        <service
+            android:name=".feature.store.AppStoreDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
     </application>
 
 </manifest>
